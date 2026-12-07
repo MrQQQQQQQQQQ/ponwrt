@@ -1,0 +1,93 @@
+name: nand-diag
+
+# 用途：只做内核源码准备 + dump 相关代码，不编译。约 10-20 分钟。
+# 放到 fork 的 .github/workflows/ 下，然后在 Actions 里手动 Run workflow。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure an7581
+        run: |
+          ./scripts/kconfig.pl + \
+            "configs/an7581.config" \
+            configs/release.config > .config
+          make defconfig
+
+      - name: Prepare kernel sources only
+        run: make target/linux/prepare V=s
+
+      - name: Dump nand related sources
+        run: |
+          set -x
+          K=$(ls -d build_dir/target-*/linux-*/linux-* | head -1)
+          echo "== KERNEL_DIR: $K"
+
+          echo "===== nand_ids.c : 0xDA entries ====="
+          grep -n -B2 -A2 "0xDA" "$K/drivers/mtd/nand/raw/nand_ids.c"
+
+          echo "===== nand_ids.c : macros ====="
+          grep -n -A6 "define EXTENDED_ID_NAND\|define LEGACY_ID_NAND" \
+            "$K/drivers/mtd/nand/raw/nand_ids.c" \
+            "$K/include/linux/mtd/rawnand.h"
+
+          echo "===== struct nand_flash_dev ====="
+          sed -n '/^struct nand_flash_dev/,/^};/p' "$K/include/linux/mtd/rawnand.h"
+
+          echo "===== nand_flash_detect_extid ====="
+          sed -n '/nand_flash_detect_extid/,/^}/p' "$K/drivers/mtd/nand/raw/nand_base.c"
+
+          echo "===== mtk_nfc: set_spare_per_sector ====="
+          sed -n '/mtk_nfc_set_spare_per_sector/,/^}/p' "$K/drivers/mtd/nand/raw/mtk_nfc.c"
+
+          echo "===== mtk_nfc: ecc_init (first 90 lines) ====="
+          sed -n '/mtk_nfc_ecc_init/,/^}/p' "$K/drivers/mtd/nand/raw/mtk_nfc.c" | head -90
+
+          echo "===== mtk_nfc: caps_en7581 ====="
+          sed -n '/mtk_nfc_caps_en7581 = {/,/^};/p' "$K/drivers/mtd/nand/raw/mtk_nfc.c"
+
+          echo "===== spare size tables ====="
+          grep -rn "spare_size_mt7622\|spare_size\[\]" "$K/drivers/mtd/nand/raw/" | head -20
+
+          echo "===== dts: nand node ====="
+          grep -rn -A15 "nand" "$K/arch/arm64/boot/dts/airoha/" | head -60
+
+      - name: Show kernel version
+        run: |
+          K=$(ls -d build_dir/target-*/linux-*/linux-* | head -1)
+          head -5 "$K/Makefile"
