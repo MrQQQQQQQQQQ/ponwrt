@@ -1,0 +1,44 @@
+mtd: nand: add full-ID entry for Winbond W29N02KV (2048 + 128B OOB)
+
+On Airoha EN7581 boards the W29N02KV (0xef 0xda) has no readable ONFI
+parameter page, so nand_detect() falls back to the extended-ID decoding
+and derives an OOB size of 64 bytes (extid 0x95).
+
+The part really has 128 bytes of spare area, and the bootloader programs
+the NFI controller with a 128-byte spare layout (28..30 bytes/sector, 4
+sectors).  With the 64-byte geometry the kernel places the ECC bytes at
+0/16/32/48 while they live at 0/28../30.. on flash, so only the first
+sector of every page is readable.  UBI then fails to attach:
+
+  ubi0 warning: ubi_io_read: error -74 (ECC error) ...
+  ubi0 error: vtbl_check: bad CRC at record 2: ..., not 0xffffffff
+  ubi0 error: ubi_attach_mtd_dev: failed to attach mtd1, error -22
+
+Add an explicit full-ID entry (matched on manufacturer+device ID only, so
+the Toshiba 0x98 0xda part with working ONFI is unaffected) that pins
+pagesize/oobsize/ecc to what the hardware actually uses.
+
+--- a/drivers/mtd/nand/raw/nand_ids.c
++++ b/drivers/mtd/nand/raw/nand_ids.c
+@@ -123,5 +123,9 @@
+ 	/* 2 Gigabit */
+ 	EXTENDED_ID_NAND("NAND 256MiB 1,8V 8-bit",  0xAA, 256, LP_OPTIONS),
++	{ .name = "Winbond W29N02KV 256MiB 3,3V 8-bit",
++	  .id = {0xef, 0xda}, .pagesize = 2048, .chipsize = 256,
++	  .erasesize = 131072, .options = 0, .id_len = 2, .oobsize = 128,
++	  .ecc = NAND_ECC_INFO(4, 512) },
+ 	EXTENDED_ID_NAND("NAND 256MiB 3,3V 8-bit",  0xDA, 256, LP_OPTIONS),
+ 	EXTENDED_ID_NAND("NAND 256MiB 1,8V 16-bit", 0xBA, 256, LP_OPTIONS16),
+ 	EXTENDED_ID_NAND("NAND 256MiB 3,3V 16-bit", 0xCA, 256, LP_OPTIONS16),
+--- a/drivers/mtd/nand/raw/mtk_nand.c
++++ b/drivers/mtd/nand/raw/mtk_nand.c
+@@ -1749,5 +1749,8 @@
+ 	if (nand->ecc.size == 1024)
+ 		*sps <<= 1;
+ 
++	pr_info("mtk-nfc: oobsize %u, ecc steps %u, spare/sector %u\n",
++		mtd->oobsize, eccsteps, *sps);
++
+ 	return 0;
+ }
+ 
