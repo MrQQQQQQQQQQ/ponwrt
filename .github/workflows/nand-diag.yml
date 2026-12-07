@@ -1,7 +1,7 @@
 name: nand-diag
 
-# 用途：只做内核源码准备 + dump 相关代码，不编译。约 10-20 分钟。
-# 放到 fork 的 .github/workflows/ 下，然后在 Actions 里手动 Run workflow。
+# 第二轮诊断：补齐上一轮缺的部分（驱动文件名修正 + nand_base 的 oobsize 赋值路径）
+# 仍然只做 prepare，不编译。约 10-20 分钟。
 
 on:
   workflow_dispatch:
@@ -54,38 +54,49 @@ jobs:
 
       - name: Dump nand related sources
         run: |
-          set -x
+          set +e
           K=$(ls -d build_dir/target-*/linux-*/linux-* | head -1)
+          N="$K/drivers/mtd/nand/raw"
           echo "== KERNEL_DIR: $K"
 
-          echo "===== nand_ids.c : 0xDA entries ====="
-          grep -n -B2 -A2 "0xDA" "$K/drivers/mtd/nand/raw/nand_ids.c"
+          echo "########## 1. nand_base.c : where oobsize is assigned ##########"
+          grep -n "oobsize" "$N/nand_base.c"
 
-          echo "===== nand_ids.c : macros ====="
-          grep -n -A6 "define EXTENDED_ID_NAND\|define LEGACY_ID_NAND" \
-            "$K/drivers/mtd/nand/raw/nand_ids.c" \
-            "$K/include/linux/mtd/rawnand.h"
+          echo "########## 2. nand_base.c : nand_detect ##########"
+          sed -n '/^static int nand_detect(/,/^}/p' "$N/nand_base.c"
 
-          echo "===== struct nand_flash_dev ====="
-          sed -n '/^struct nand_flash_dev/,/^};/p' "$K/include/linux/mtd/rawnand.h"
+          echo "########## 3. nand_base.c : extid detection ##########"
+          grep -n "extid" "$N/nand_base.c"
 
-          echo "===== nand_flash_detect_extid ====="
-          sed -n '/nand_flash_detect_extid/,/^}/p' "$K/drivers/mtd/nand/raw/nand_base.c"
+          echo "########## 4. nand_base.c / nand_ids.c : id_len usage ##########"
+          grep -rn "id_len" "$N/nand_base.c" "$N/nand_ids.c"
 
-          echo "===== mtk_nfc: set_spare_per_sector ====="
-          sed -n '/mtk_nfc_set_spare_per_sector/,/^}/p' "$K/drivers/mtd/nand/raw/mtk_nfc.c"
+          echo "########## 5. driver file list ##########"
+          ls -l "$N" | grep -i mtk
 
-          echo "===== mtk_nfc: ecc_init (first 90 lines) ====="
-          sed -n '/mtk_nfc_ecc_init/,/^}/p' "$K/drivers/mtd/nand/raw/mtk_nfc.c" | head -90
+          echo "########## 6. mtk_nand.c : EN7581 related functions ##########"
+          grep -n "^static .*(" "$N/mtk_nand.c" | grep -i "en7581\|ecc\|spare\|chip_init\|attach"
 
-          echo "===== mtk_nfc: caps_en7581 ====="
-          sed -n '/mtk_nfc_caps_en7581 = {/,/^};/p' "$K/drivers/mtd/nand/raw/mtk_nfc.c"
+          echo "########## 7. mtk_nfc_set_spare_per_sector ##########"
+          sed -n '/mtk_nfc_set_spare_per_sector/,/^}/p' "$N/mtk_nand.c"
 
-          echo "===== spare size tables ====="
-          grep -rn "spare_size_mt7622\|spare_size\[\]" "$K/drivers/mtd/nand/raw/" | head -20
+          echo "########## 8. mtk_nfc_ecc_init ##########"
+          sed -n '/mtk_nfc_ecc_init/,/^}/p' "$N/mtk_nand.c"
 
-          echo "===== dts: nand node ====="
-          grep -rn -A15 "nand" "$K/arch/arm64/boot/dts/airoha/" | head -60
+          echo "########## 9. mtk_nfc_caps_en7581 ##########"
+          sed -n '/mtk_nfc_caps_en7581 = {/,/^};/p' "$N/mtk_nand.c"
+
+          echo "########## 10. spare size tables ##########"
+          grep -rn "spare_size" "$N" | head -30
+
+          echo "########## 11. mtk_nfc_nand_chip_init ##########"
+          sed -n '/mtk_nfc_nand_chip_init/,/^}/p' "$N/mtk_nand.c"
+
+          echo "########## 12. attach_chip hook ##########"
+          grep -rn "attach_chip" "$N" | head
+
+          echo "########## 13. dts: nand node ##########"
+          grep -rn -B2 -A20 "nand" "$K/arch/arm64/boot/dts/airoha/" | head -80
 
       - name: Show kernel version
         run: |
